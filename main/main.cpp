@@ -62,6 +62,7 @@
 #include "WifiWebServer.h"
 #include "WifiManager.h"
 
+#include "BleStatus.h"
 #include "Config.h"
 #include "SwitchWebServer.h"
 #include "NodeState.h"
@@ -557,6 +558,49 @@ extern "C" void app_main(void) {
     settings.onChange("wifi_ps", [] { applyWifiPs(settings.wifiPs); });
 
     static WifiWebContext webctx(&wifi);
+    // BLE: the same state /status reports, for when there is no network to ask
+    // over. One service, a status characteristic and a command line.
+    blestatus::init([] {
+        char buf[320];
+        static const char kFmt[] =
+            R"({"v":1,"up":%u,"coils":%u,"ch0":%d,"ch1":%d,)"
+            R"("writes":%u,"ms":%u,"trips":%u,"tripped":%d,)"
+            R"("fs":%u,"baud":%d,"slave":%d,"time_set":%d})"
+            R"(
+)";
+        snprintf(buf, sizeof buf, kFmt,
+                 (unsigned)(esp_timer_get_time() / 1000000), node::coils(),
+                 node::channelState(0) ? 1 : 0, node::channelState(1) ? 1 : 0,
+                 (unsigned)node::writeCount(), (unsigned)node::msSinceLastWrite(),
+                 (unsigned)node::tripCount(),
+                 node::tripped() ? 1 : 0, (unsigned)g_failsafeMs, cfg::kBaud,
+                 cfg::kSlaveAddr, node::timeSet() ? 1 : 0);
+        return std::string(buf);
+    }, [](const std::string& line) -> std::string {
+        JsonWrapper doc = JsonWrapper::Parse(line);
+        if (doc.Empty()) return R"({"err":"json"})";
+        bool reboot = false;
+        if (doc.GetField("reboot", reboot) && reboot) {
+            ESP_LOGW(TAG, "ble: reboot requested");
+            esp_restart();
+        }
+        int ch = -1;
+        std::string set;
+        if (!doc.GetField("ch", ch) || !doc.GetField("set", set)) {
+            return R"({"err":"need ch and set"})";
+        }
+        bool on = false;
+        if (set == "on") on = true;
+        else if (set == "off") on = false;
+        else if (set == "toggle") on = !node::channelState(ch);
+        else return R"({"err":"set must be on, off or toggle"})";
+        // Feeds the comms watchdog exactly like an HTTP or Modbus write would:
+        // a single command is a pulse, not a latch.
+        if (!node::setChannel(ch, on)) return R"({"err":"channel out of range"})";
+        return R"({"ok":1})";
+    });
+    blestatus::start();
+
     static SwitchWebServer web(&webctx, settings);
     g_web.attach(&web);
     xTaskCreate(webTask, "web_sync", 4096, nullptr, 3, nullptr);
