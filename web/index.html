@@ -1,0 +1,189 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>modswitch</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root { color-scheme: dark; }
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 0; padding: 16px;
+         background: #0b0d15; color: #d8dce8; }
+  header { display: flex; flex-wrap: wrap; gap: 16px; align-items: baseline;
+           margin-bottom: 10px; }
+  header h1 { font-size: 18px; margin: 0; }
+  header .clock { font-size: 30px; font-variant-numeric: tabular-nums;
+                  font-weight: 600; letter-spacing: .02em; }
+  header .date { color: #8a93ab; }
+  header small { color: #8a93ab; }
+  button { font: inherit; padding: 10px 14px; border-radius: 8px; border: 1px solid #2c3346;
+           background: #171b28; color: #d8dce8; cursor: pointer; }
+  button:active { background: #222839; }
+  button:disabled { opacity: .45; cursor: default; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+          gap: 10px; margin: 14px 0; }
+  .card { background: #12161f; border: 1px solid #232a3a; border-radius: 10px; padding: 10px 12px; }
+  .card b { display: block; font-size: 11px; letter-spacing: .04em; text-transform: uppercase;
+            color: #7f889f; font-weight: 600; margin-bottom: 4px; }
+  .card span { font-size: 21px; font-variant-numeric: tabular-nums; }
+  .card span.ok { color: #4ade80; }
+  .card span.bad { color: #f87171; }
+  .card span.dim { color: #8a93ab; font-size: 15px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  #log { margin-top: 14px; font: 12px/1.5 ui-monospace, monospace; color: #7f889f;
+         white-space: pre-wrap; max-height: 130px; overflow: auto; }
+  p.note { color: #8a93ab; font-size: 13px; max-width: 62ch; }
+</style>
+
+<header>
+  <h1>modswitch</h1>
+  <div class="clock" id="clock">--:--:--</div>
+  <div class="date" id="date">no clock</div>
+  <small id="state">not connected</small>
+  <small id="ver"></small>
+</header>
+
+<div class="row">
+  <button id="connect">Connect</button>
+  <button id="disconnect" disabled>Disconnect</button>
+  <button id="setclock" disabled>Set clock from this phone</button>
+</div>
+
+<div class="grid" id="grid"></div>
+
+<div class="row">
+  <button data-ch="0" data-set="on">Relay 1 on</button>
+  <button data-ch="0" data-set="off">Relay 1 off</button>
+  <button data-ch="1" data-set="on">Relay 2 on</button>
+  <button data-ch="1" data-set="off">Relay 2 off</button>
+</div>
+
+<p class="note">Relays drop after failsafe_ms unless re-written.</p>
+
+<div id="log"></div>
+
+<script>
+const SVC = 0xb2c0, STATUS = 0xb2c1, CMD = 0xb2c2, REPLY = 0xb2c3;
+const $ = (id) => document.getElementById(id);
+const log = (m) => { const l = $('log'); l.textContent = m + '\n' + l.textContent; };
+
+let device, statusChar, cmdChar, cmdQueue = Promise.resolve();
+let clock = { epoch: 0, at: 0, set: false };
+
+const pad = (n) => String(n).padStart(2, '0');
+
+function tickClock() {
+  if (!clock.set || !clock.epoch) {
+    $('clock').textContent = '--:--:--';
+    $('date').textContent = 'clock not set';
+    return;
+  }
+  const now = new Date(clock.epoch * 1000 + (Date.now() - clock.at));
+  $('clock').textContent = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  $('date').textContent = now.toLocaleDateString(undefined,
+      { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+function age(ms) {
+  if (!ms) return '—';
+  if (ms < 1000) return ms + ' ms';
+  if (ms < 60000) return (ms / 1000).toFixed(1) + ' s';
+  return Math.round(ms / 60000) + ' min';
+}
+
+function localTime(epoch) {
+  if (!epoch) return 'unknown';
+  return new Date(epoch * 1000).toLocaleTimeString(undefined,
+      { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+function card(label, value, cls) {
+  return `<div class="card"><b>${label}</b><span class="${cls || ''}">${value}</span></div>`;
+}
+
+function render(s) {
+  clock = { epoch: s.time || 0, at: Date.now(), set: !!s.time_set };
+  tickClock();
+  $('ver').textContent = s.ver ? 'fw ' + s.ver : '';
+  $('setclock').disabled = !cmdChar;
+
+  $('grid').innerHTML = [
+    card('relay 1', s.ch0 ? 'on' : 'off', s.ch0 ? 'ok' : ''),
+    card('relay 2', s.ch1 ? 'on' : 'off', s.ch1 ? 'ok' : ''),
+    card('failsafe', s.tripped ? 'tripped' : 'armed', s.tripped ? 'bad' : 'ok'),
+    card('since last write', age(s.ms), s.ms < s.fs ? 'ok' : 'bad'),
+    card('writes from master', s.writes, 'dim'),
+    card('trips', s.trips, 'dim'),
+    card('last trip', localTime(s.last_trip), 'dim'),
+    card('clock source', s.clock_src || 'never', s.clock_src ? 'dim' : 'bad'),
+    card('uptime', Math.floor(s.up / 60) + ' min', 'dim'),
+    card('slave / baud', s.slave + ' / ' + s.baud, 'dim'),
+    card('heap', Math.round(s.heap / 1024) + ' kB', 'dim'),
+  ].join('');
+}
+
+async function connect() {
+  try {
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: 'modswitch' }],
+      optionalServices: [SVC],
+    });
+    $('state').textContent = 'connecting…';
+    const server = await device.gatt.connect();
+    device.addEventListener('gattserverdisconnected', () => {
+      $('state').textContent = 'disconnected';
+      $('connect').disabled = false;
+      $('disconnect').disabled = true;
+      $('setclock').disabled = true;
+      log('gattserverdisconnected');
+    });
+
+    const svc = await server.getPrimaryService(SVC);
+    statusChar = await svc.getCharacteristic(STATUS);
+    cmdChar = await svc.getCharacteristic(CMD);
+
+    statusChar.addEventListener('characteristicvaluechanged', (e) => {
+      const text = new TextDecoder().decode(e.target.value);
+      try { render(JSON.parse(text)); } catch { log('bad status: ' + text); }
+    });
+    await statusChar.startNotifications();
+
+    try {
+      const reply = await svc.getCharacteristic(REPLY);
+      reply.addEventListener('characteristicvaluechanged', (e) => {
+        log('reply: ' + new TextDecoder().decode(e.target.value).trim());
+      });
+      await reply.startNotifications();
+    } catch (e) { log('no reply characteristic: ' + e); }
+
+    render(JSON.parse(new TextDecoder().decode(await statusChar.readValue())));
+
+    $('state').textContent = 'connected';
+    $('connect').disabled = true;
+    $('disconnect').disabled = false;
+    $('setclock').disabled = false;
+    log('connected to ' + device.name);
+    // The node has no RTC, so hand it the time every time we connect.
+    send({ time: Math.floor(Date.now() / 1000) });
+  } catch (e) {
+    $('state').textContent = 'not connected';
+    log('connect failed: ' + e);
+  }
+}
+
+async function send(obj) {
+  if (!cmdChar) return;
+  const data = new TextEncoder().encode(JSON.stringify(obj) + '\n');
+  // Serialised: overlapping GATT writes are the usual way to lose one.
+  cmdQueue = cmdQueue.then(() => cmdChar.writeValueWithResponse(data))
+                     .catch((e) => log('write failed: ' + e));
+}
+
+document.querySelectorAll('[data-ch]').forEach((b) => {
+  b.addEventListener('click', () => send({ ch: Number(b.dataset.ch), set: b.dataset.set }));
+});
+$('setclock').addEventListener('click', () =>
+  send({ time: Math.floor(Date.now() / 1000) }));
+$('connect').addEventListener('click', connect);
+$('disconnect').addEventListener('click', () => { if (device?.gatt.connected) device.gatt.disconnect(); });
+
+setInterval(tickClock, 1000);
+tickClock();
+</script>
