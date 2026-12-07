@@ -51,6 +51,7 @@
 #include "esp_netif.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
+#include "esp_app_desc.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -144,6 +145,7 @@ volatile uint16_t g_timeRegs[cfg::kTimeRegCount] = {};
 // Set once the master has sent a plausible epoch, so /status can say whether
 // its timestamps mean anything rather than quietly reporting 1970.
 bool     g_timeSet   = false;
+const char* g_timeSource = "";
 uint32_t g_timeSyncs = 0;
 
 // Wall clock of the last failsafe trip, 0 when none or when the clock was not
@@ -376,20 +378,7 @@ void coilTask(void*) {
 
         if (info.type & MB_EVENT_HOLDING_REG_WR) {
             const uint32_t epoch = ((uint32_t)g_timeRegs[0] << 16) | (uint32_t)g_timeRegs[1];
-            // Sanity-gate it rather than trusting the wire. A half-written pair
-            // or a corrupted frame that passed CRC would otherwise throw the
-            // clock to 1970 or 2106, and every timestamp after it.
-            if (epoch > 1700000000u) {
-                struct timeval tv = { .tv_sec = (time_t)epoch, .tv_usec = 0 };
-                settimeofday(&tv, nullptr);
-                g_timeSyncs++;
-                if (!g_timeSet) {
-                    g_timeSet = true;
-                    ESP_LOGI(TAG, "clock set from master: %" PRIu32, epoch);
-                }
-            } else {
-                ESP_LOGW(TAG, "ignoring implausible epoch %" PRIu32 " from master", epoch);
-            }
+            node::setTime(epoch, "modbus");
         }
     }
 }
@@ -455,6 +444,27 @@ bool     tripped()    { return g_trippedNow; }
 uint32_t msSinceLastWrite() {
     return (uint32_t)(((uint64_t)esp_timer_get_time() - g_lastWriteUs) / 1000ULL);
 }
+
+bool setTime(uint32_t epoch, const char* source) {
+    // Sanity-gated rather than trusted. A half-written pair on the wire, or a
+    // phone with its own clock wrong, would otherwise throw this node to 1970
+    // or 2106 and every timestamp after it.
+    if (epoch < 1700000000u) {
+        ESP_LOGW(TAG, "ignoring implausible epoch %" PRIu32 " from %s", epoch, source);
+        return false;
+    }
+    struct timeval tv = { .tv_sec = (time_t)epoch, .tv_usec = 0 };
+    settimeofday(&tv, nullptr);
+    g_timeSyncs++;
+    const bool first = !g_timeSet;
+    g_timeSet = true;
+    g_timeSource = source;
+    ESP_LOGI(TAG, "clock set from %s: %" PRIu32 "%s", source, epoch,
+             first ? " (first)" : "");
+    return true;
+}
+
+const char* timeSource() { return g_timeSource; }
 
 bool     timeSet()    { return g_timeSet; }
 uint32_t timeSyncs()  { return g_timeSyncs; }
@@ -561,11 +571,13 @@ extern "C" void app_main(void) {
     // BLE: the same state /status reports, for when there is no network to ask
     // over. One service, a status characteristic and a command line.
     blestatus::init([] {
-        char buf[320];
+        char buf[448];
         static const char kFmt[] =
             R"({"v":1,"up":%u,"coils":%u,"ch0":%d,"ch1":%d,)"
             R"("writes":%u,"ms":%u,"trips":%u,"tripped":%d,)"
-            R"("fs":%u,"baud":%d,"slave":%d,"time_set":%d})"
+            R"("fs":%u,"baud":%d,"slave":%d,"time_set":%d,)"
+            R"("time":%lu,"syncs":%lu,"clock_src":"%s","last_trip":%lu,)"
+            R"("ver":"%s","heap":%u})"
             R"(
 )";
         snprintf(buf, sizeof buf, kFmt,
@@ -574,7 +586,12 @@ extern "C" void app_main(void) {
                  (unsigned)node::writeCount(), (unsigned)node::msSinceLastWrite(),
                  (unsigned)node::tripCount(),
                  node::tripped() ? 1 : 0, (unsigned)g_failsafeMs, cfg::kBaud,
-                 cfg::kSlaveAddr, node::timeSet() ? 1 : 0);
+                 cfg::kSlaveAddr, node::timeSet() ? 1 : 0,
+                 (unsigned long)(node::timeSet() ? time(nullptr) : 0),
+                 (unsigned long)node::timeSyncs(), node::timeSource(),
+                 (unsigned long)node::lastTripAt(),
+                 esp_app_get_description()->version,
+                 (unsigned)esp_get_free_heap_size());
         return std::string(buf);
     }, [](const std::string& line) -> std::string {
         JsonWrapper doc = JsonWrapper::Parse(line);
@@ -583,6 +600,11 @@ extern "C" void app_main(void) {
         if (doc.GetField("reboot", reboot) && reboot) {
             ESP_LOGW(TAG, "ble: reboot requested");
             esp_restart();
+        }
+        int epoch = 0;
+        if (doc.GetField("time", epoch) && epoch > 0) {
+            const bool ok = node::setTime((uint32_t)epoch, "ble");
+            return ok ? R"({"ok":1})" : R"({"err":"implausible epoch"})";
         }
         int ch = -1;
         std::string set;

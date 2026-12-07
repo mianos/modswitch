@@ -259,6 +259,7 @@ esp_err_t SwitchWebServer::status_get_handler(httpd_req_t* req) {
                                                    ? (uint32_t)time(nullptr) : 0));
     resp.AddItem("time_set",        node::timeSet());
     resp.AddItem("time_syncs",      (int)node::timeSyncs());
+    resp.AddItem("time_source",     std::string(node::timeSource()));
     resp.AddItem("last_trip_at",    wallTimeString(node::lastTripAt()));
 
     // Power-related, so a current measurement can be matched to what the board
