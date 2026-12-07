@@ -32,8 +32,7 @@ CONFIG_FMB_COMM_MODE_TCP_EN=n
 CONFIG_ESP_TASK_WDT_EN=y
 CONFIG_ESP_TASK_WDT_PANIC=y
 
-# BLE status link (main/BleStatus.cpp), so the node can be interrogated with no
-# network at all. NimBLE only: this brain has no use for Classic.
+# BLE status link (main/BleStatus.cpp). NimBLE only: no use for Classic.
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
 CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y

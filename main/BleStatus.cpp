@@ -20,8 +20,7 @@ namespace {
 
 constexpr char TAG[] = "ble";
 
-// Deliberately not 0xB1C0: that is the CAN reader's service, and a phone should
-// be able to tell the two apart before connecting.
+// Not 0xB1C0, which is the CAN reader's service.
 constexpr uint16_t kSvcUuid    = 0xB2C0;
 constexpr uint16_t kStatusUuid = 0xB2C1;
 constexpr uint16_t kCmdUuid    = 0xB2C2;
@@ -57,8 +56,7 @@ char s_state[64] = "not started";
 
 int access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt* ctxt, void* arg);
 
-// Filled in at init: the structs have more members than are worth spelling out
-// and -Werror counts the omissions.
+// Built at init; -Werror counts omitted members.
 struct ble_gatt_chr_def s_chrs[4];
 struct ble_gatt_svc_def s_svcs[2];
 
@@ -191,15 +189,11 @@ void advertise() {
 }
 
 void onSync() {
-    // A fresh random address per boot. A public address is stable, and macOS
-    // caches the GATT table per address: after a firmware change that adds a
-    // service, the central goes on reporting the old, empty one. It also keeps
-    // the node from being trackable between rides.
+    // New address per boot: a central caches the GATT table per address.
     ble_hs_util_ensure_addr(1);
     ble_addr_t rnd = {};
     if (ble_hs_id_gen_rnd(1, &rnd) == 0) ble_hs_id_set_rnd(rnd.val);
-    // prefer_random = 1: otherwise the host answers with the public address
-    // and the random one we just set is ignored.
+    // 1: otherwise the public address wins and the random one is ignored.
     ble_hs_id_infer_auto(1, &s_addrType);
     if (ble_svc_gap_device_name_set(kDeviceName) != 0) ESP_LOGW(TAG, "device name");
     snprintf(s_state, sizeof s_state, "synced, count %d add %d, addrc %d",
@@ -230,11 +224,7 @@ void init(StatusFn onStatus, CommandFn onCommand) {
     buildGatt();
     nimble_port_init();
 
-    // Registered here, before the host task starts. Adding services from the
-    // sync callback is too late: the host has already started its GATT server,
-    // so count_cfg and add_svcs both return success and the attributes never
-    // reach the table the client reads. The symptom is a peripheral that
-    // advertises, connects and shows only 0x1800/0x1801.
+    // Before the host task: from the sync callback the table is already published.
     ble_svc_gap_init();
     ble_svc_gatt_init();
     s_countRc = ble_gatts_count_cfg(s_svcs);

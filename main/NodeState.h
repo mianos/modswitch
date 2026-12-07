@@ -54,15 +54,10 @@ int channelCount();
 bool     timeSet();
 uint32_t timeSyncs();
 
-// Set the clock from any controller that happens to have one. The Modbus
-// master is not the only candidate: a phone on the BLE link knows the time
-// too, and this node has no RTC of its own.
-//
-// Same sanity gate as the wire path - anything before 2023 is rejected - so a
-// bad value cannot throw every timestamp after it.
+// Set from any controller; same gate as the wire path.
 bool     setTime(uint32_t epoch, const char* source);
 
-// Where the clock last came from: "modbus", "ble", or "" if it never has.
+// "modbus", "ble", or "" if it never has.
 const char* timeSource();
 
 // Wall clock of the most recent failsafe trip, or 0 if there has been none —

@@ -1,36 +1,14 @@
-// modswitch — a generic Modbus RTU switch node.
+// modswitch — a Modbus RTU slave: coils in, two relays out.
 //
-// Listens on RS485 as a Modbus slave and drives two relay channels from
-// two coils. Built as the front-of-bike half of mqttcan: that board watches a BMW
-// R1200GS's CAN bus, counts a triple click of the high beam, and writes the
-// coils here; this one switches the auxiliary driving lights. Nothing in it is
-// specific to that, though — it is coils to outputs, and the pin map is one
-// header away in Config.h.
+// Front-of-bike half of mqttcan, which counts a triple click of the high beam
+// and writes the coils here. The master writes every coil about once a second,
+// so there is no resync logic: a reboot is correct within one heartbeat.
 //
-// It has Wi-Fi, an HTTP surface and OTA so it can be updated where it is
-// mounted rather than on the bench. All of it is management only, started
-// last and after the actuator, and none of it is in the path that drives an
-// output.
+// No MQTT: it is out of broker range for almost every minute it is powered.
+// What it has to say is GET /status, and the master can read it over Modbus.
 //
-// It deliberately has NO MQTT. It is mounted on the bike and is out of
-// broker range for almost every minute it is powered, so a client there would
-// be a blocking network dependency next to the actuator in exchange for
-// telemetry that almost never arrives. Everything it has to say fits in GET
-// /status, and if that state is ever wanted on a broker the master is the
-// place to do it: it already has a client, already talks to this node every
-// second, and can read it back over Modbus without this end growing a second
-// network stack. Its entire job is to make its pins follow its coils.
-//
-// Wiring:
-//   RS485 module DI <- GPIO32, RO -> GPIO33, DE+/RE <- GPIO25 (tie DE and /RE)
-//   A/B to the master's pair; 120R termination at both ends of the run
-//   Output pins are in Config.h, which also records why those three UART
-//   pins and not the obvious ones
-//
-// The protocol is state, not events: the master writes every coil's desired
-// value roughly once a second whether or not anything changed. So this node
-// needs no resync logic — it browns out, reboots, and is correct again within
-// one heartbeat.
+// Wiring: DI <- GPIO32, RO -> GPIO33, DE+/RE <- GPIO25; A/B to the master's
+// pair with 120R at both ends. Output pins are in Config.h.
 
 // Standard library before the IDF headers: under picolibc, hal/assert.h
 // redefines __noreturn as [[noreturn]] and the C library then uses it as a
@@ -87,10 +65,7 @@ void onGotIp(void*, esp_event_base_t base, int32_t id, void*) {
     }
 }
 
-// The management server and the setup portal both want port 80, and the portal
-// only opens when there is no network - which is exactly when the server is
-// useless to a phone anyway. Keep them apart instead of letting one silently
-// fail to bind.
+// Port 80 belongs to the portal while it is up.
 class WebHolder {
 public:
     void attach(WebServer* server) { server_ = server; }
@@ -119,15 +94,8 @@ void webTask(void*) {
     }
 }
 
-// The coil bits, written directly by the Modbus stack when the master sends
-// FC 0x0F. One byte is eight coils, which is room for four times the channels
-// this board has.
-//
-// Volatile because the stack writes it from its own task while ours reads it.
-// That is not a substitute for synchronisation in general, but a single byte
-// is written atomically on this architecture and a torn read is impossible, so
-// the worst case is acting on a value one transaction stale — which the next
-// heartbeat corrects anyway.
+// Coil image, written by the Modbus stack from its own task. One byte moves
+// atomically, so a stale read costs one heartbeat and never a torn value.
 volatile uint8_t g_coils = 0;
 
 // Set on every coil write from the master; the failsafe measures its age.
@@ -446,9 +414,7 @@ uint32_t msSinceLastWrite() {
 }
 
 bool setTime(uint32_t epoch, const char* source) {
-    // Sanity-gated rather than trusted. A half-written pair on the wire, or a
-    // phone with its own clock wrong, would otherwise throw this node to 1970
-    // or 2106 and every timestamp after it.
+    // Anything before 2023 is a broken value, not a clock.
     if (epoch < 1700000000u) {
         ESP_LOGW(TAG, "ignoring implausible epoch %" PRIu32 " from %s", epoch, source);
         return false;
@@ -550,9 +516,7 @@ extern "C" void app_main(void) {
     // failure here must never take the actuator with it.
     s_got_ip = xSemaphoreCreateBinary();
 
-    // AP portal as well as ESP-Touch: this board lives behind the fairing, so a
-    // recovery route that a phone can walk up to beats one that needs the app
-    // and a radio handover at the same instant.
+    // Portal as well as ESP-Touch: this board lives behind the fairing.
     static WiFiManager wifi(nvs, onGotIp, nullptr, /*clear=*/false,
                             /*ap_portal=*/true, "modswitch");
     std::string host = settings.sensorName;
@@ -568,8 +532,7 @@ extern "C" void app_main(void) {
     settings.onChange("wifi_ps", [] { applyWifiPs(settings.wifiPs); });
 
     static WifiWebContext webctx(&wifi);
-    // BLE: the same state /status reports, for when there is no network to ask
-    // over. One service, a status characteristic and a command line.
+    // BLE carries the same state /status reports, for when there is no network.
     blestatus::init([] {
         char buf[448];
         static const char kFmt[] =
