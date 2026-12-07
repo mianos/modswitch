@@ -37,6 +37,7 @@
 // trailing attribute, which is a hard error in C++ if the order is reversed.
 #include <cinttypes>
 #include <cstdlib>
+#include <atomic>
 #include <cstring>
 #include <ctime>
 #include <string>
@@ -75,9 +76,44 @@ void* g_slave = nullptr;
 // Signalled by the got-IP handler; otaVerifyTask waits on it.
 SemaphoreHandle_t s_got_ip = nullptr;
 
+std::atomic<bool> g_haveIp{false};
+
 void onGotIp(void*, esp_event_base_t base, int32_t id, void*) {
-    if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP && s_got_ip != nullptr) {
-        xSemaphoreGive(s_got_ip);
+    if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        g_haveIp.store(true);
+        if (s_got_ip != nullptr) xSemaphoreGive(s_got_ip);
+    }
+}
+
+// The management server and the setup portal both want port 80, and the portal
+// only opens when there is no network - which is exactly when the server is
+// useless to a phone anyway. Keep them apart instead of letting one silently
+// fail to bind.
+class WebHolder {
+public:
+    void attach(WebServer* server) { server_ = server; }
+    void service() {
+        if (server_ == nullptr) return;
+        const bool portal = WiFiManager::portalActive();
+        if (portal && up_) {
+            server_->stop();
+            up_ = false;
+            ESP_LOGW(TAG, "portal open: web server stopped, port 80 is the form's");
+        } else if (!portal && !up_ && g_haveIp.load()) {
+            if (server_->start() == ESP_OK) up_ = true;
+        }
+    }
+private:
+    WebServer* server_ = nullptr;
+    bool up_ = false;
+};
+
+WebHolder g_web;
+
+void webTask(void*) {
+    for (;;) {
+        g_web.service();
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
 
@@ -503,7 +539,11 @@ extern "C" void app_main(void) {
     // failure here must never take the actuator with it.
     s_got_ip = xSemaphoreCreateBinary();
 
-    static WiFiManager wifi(nvs, onGotIp, nullptr);
+    // AP portal as well as ESP-Touch: this board lives behind the fairing, so a
+    // recovery route that a phone can walk up to beats one that needs the app
+    // and a radio handover at the same instant.
+    static WiFiManager wifi(nvs, onGotIp, nullptr, /*clear=*/false,
+                            /*ap_portal=*/true, "modswitch");
     std::string host = settings.sensorName;
     wifi.configSetHostName(host);
 
@@ -518,7 +558,8 @@ extern "C" void app_main(void) {
 
     static WifiWebContext webctx(&wifi);
     static SwitchWebServer web(&webctx, settings);
-    web.start();
+    g_web.attach(&web);
+    xTaskCreate(webTask, "web_sync", 4096, nullptr, 3, nullptr);
 
     xTaskCreate(otaVerifyTask, "ota_verify", 4096, nullptr, 4, nullptr);
 
