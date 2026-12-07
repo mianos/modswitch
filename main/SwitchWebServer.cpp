@@ -1,3 +1,4 @@
+#include "BleStatus.h"
 #include "SwitchWebServer.h"
 
 #include <algorithm>
@@ -264,6 +265,7 @@ esp_err_t SwitchWebServer::status_get_handler(httpd_req_t* req) {
     // was actually running at rather than to what the source says today.
     resp.AddItem("cpu_mhz",         CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);
     resp.AddItem("wifi_ps",         self->settings_.wifiPs);
+    resp.AddItem("ble",             std::string(blestatus::stateText()));
 
     // The node lives in a sealed enclosure under the fairing, so signal margin
     // is worth seeing directly rather than inferring it from ping times, which

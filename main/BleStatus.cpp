@@ -1,6 +1,7 @@
 #include "BleStatus.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 #include "esp_log.h"
@@ -47,6 +48,13 @@ ble_uuid16_t s_statusUuid = {{BLE_UUID_TYPE_16}, kStatusUuid};
 ble_uuid16_t s_cmdUuid    = {{BLE_UUID_TYPE_16}, kCmdUuid};
 ble_uuid16_t s_replyUuid  = {{BLE_UUID_TYPE_16}, kReplyUuid};
 
+int s_countRc = 999;
+unsigned s_events = 0;
+unsigned s_access = 0;
+int s_addRc = 999;
+char s_state[64] = "not started";
+
+
 int access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt* ctxt, void* arg);
 
 // Filled in at init: the structs have more members than are worth spelling out
@@ -88,6 +96,7 @@ void notify(uint16_t handle, const char* data, size_t len) {
 }
 
 int access(uint16_t, uint16_t, struct ble_gatt_access_ctxt* ctxt, void*) {
+    s_access++;
     const ble_uuid_t* uuid = ctxt->chr->uuid;
 
     if (ble_uuid_cmp(uuid, &s_statusUuid.u) == 0) {
@@ -126,8 +135,10 @@ int access(uint16_t, uint16_t, struct ble_gatt_access_ctxt* ctxt, void*) {
 void advertise();
 
 int gapEvent(struct ble_gap_event* ev, void*) {
+    s_events++;
     switch (ev->type) {
         case BLE_GAP_EVENT_CONNECT:
+            snprintf(s_state, sizeof s_state, "ev %u conn %d", s_events, ev->connect.status);
             if (ev->connect.status == 0) {
                 s_conn = ev->connect.conn_handle;
                 s_connected = true;
@@ -180,11 +191,19 @@ void advertise() {
 }
 
 void onSync() {
-    ble_hs_util_ensure_addr(0);
-    ble_hs_id_infer_auto(0, &s_addrType);
+    // A fresh random address per boot. A public address is stable, and macOS
+    // caches the GATT table per address: after a firmware change that adds a
+    // service, the central goes on reporting the old, empty one. It also keeps
+    // the node from being trackable between rides.
+    ble_hs_util_ensure_addr(1);
+    ble_addr_t rnd = {};
+    if (ble_hs_id_gen_rnd(1, &rnd) == 0) ble_hs_id_set_rnd(rnd.val);
+    // prefer_random = 1: otherwise the host answers with the public address
+    // and the random one we just set is ignored.
+    ble_hs_id_infer_auto(1, &s_addrType);
     if (ble_svc_gap_device_name_set(kDeviceName) != 0) ESP_LOGW(TAG, "device name");
-    ble_gatts_count_cfg(s_svcs);
-    ble_gatts_add_svcs(s_svcs);
+    snprintf(s_state, sizeof s_state, "synced, count %d add %d, addrc %d",
+             s_countRc, s_addRc, s_addrType);
     advertise();
     ESP_LOGI(TAG, "advertising as %s, service 0x%04X", kDeviceName, kSvcUuid);
 }
@@ -210,10 +229,36 @@ void init(StatusFn onStatus, CommandFn onCommand) {
     s_onCommand = std::move(onCommand);
     buildGatt();
     nimble_port_init();
+
+    // Registered here, before the host task starts. Adding services from the
+    // sync callback is too late: the host has already started its GATT server,
+    // so count_cfg and add_svcs both return success and the attributes never
+    // reach the table the client reads. The symptom is a peripheral that
+    // advertises, connects and shows only 0x1800/0x1801.
+    ble_svc_gap_init();
+    ble_svc_gatt_init();
+    s_countRc = ble_gatts_count_cfg(s_svcs);
+    s_addRc = ble_gatts_add_svcs(s_svcs);
     ble_hs_cfg.sync_cb = onSync;
     nimble_port_freertos_init(hostTask);
 }
 
 void start() { xTaskCreate(statusTask, "ble_status", 4096, nullptr, 3, nullptr); }
+
+const char* stateText() {
+    int chrs = 0;
+    for (int i = 0; i < 4; i++) if (s_chrs[i].uuid != nullptr) chrs++;
+    const unsigned svc = (s_svcs[0].uuid != nullptr) ? s_svcs[0].uuid->type : 0;
+    if (s_addRc == 999) {
+        snprintf(s_state, sizeof s_state, "not started");
+    } else if (s_addRc != 0) {
+        snprintf(s_state, sizeof s_state, "registration failed (%d)", s_addRc);
+    } else {
+        snprintf(s_state, sizeof s_state, "%s, mtu %u, %d characteristic(s)",
+                 s_connected ? "connected" : "advertising", s_mtu, chrs);
+    }
+    (void)svc;
+    return s_state;
+}
 
 }  // namespace blestatus

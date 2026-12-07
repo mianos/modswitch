@@ -17,6 +17,10 @@ using StatusFn = std::function<std::string()>;
 // characteristic. "" means no reply.
 using CommandFn = std::function<std::string(const std::string&)>;
 
+// What the stack reported at bring-up, for /status: "synced, 3 services"
+// or the error code that stopped it. Diagnostics without a serial cable.
+const char* stateText();
+
 void init(StatusFn onStatus, CommandFn onCommand);
 void start();
 
