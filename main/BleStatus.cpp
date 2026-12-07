@@ -136,6 +136,18 @@ int gapEvent(struct ble_gap_event* ev, void*) {
     s_events++;
     switch (ev->type) {
         case BLE_GAP_EVENT_CONNECT:
+            if (ev->connect.status == 0) {
+                // 4 s supervision: a phone that walks out of range is dropped
+                // and advertising resumes, instead of the node sitting on a
+                // link nobody owns.
+                struct ble_gap_upd_params up = {};
+                up.itvl_min = 12;
+                up.itvl_max = 24;
+                up.latency = 0;
+                up.supervision_timeout = 400;
+                int rc = ble_gap_update_params(ev->connect.conn_handle, &up);
+                if (rc != 0) ESP_LOGW(TAG, "conn params: %d", rc);
+            }
             snprintf(s_state, sizeof s_state, "ev %u conn %d", s_events, ev->connect.status);
             if (ev->connect.status == 0) {
                 s_conn = ev->connect.conn_handle;
