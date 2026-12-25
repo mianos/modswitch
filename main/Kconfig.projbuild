@@ -1,0 +1,28 @@
+menu "modswitch board"
+
+# One board variable for the whole project. The default follows the IDF
+# target (sdkconfig.defaults.relay-6ch sets esp32s3, sdkconfig.defaults.relay-x2
+# sets esp32), so `idf.py set-target esp32s3` is enough to pick the 6CH board.
+# The fallback default keeps the choice defined for a plain classic-ESP32
+# build with no per-board defaults.
+choice MODSWITCH_BOARD
+    prompt "Target board"
+    default BOARD_RELAY_6CH if IDF_TARGET_ESP32S3
+    default BOARD_RELAY_X2 if IDF_TARGET_ESP32
+    default BOARD_RELAY_X2
+
+    config BOARD_RELAY_X2
+        bool "LC Technology ESP32_Relay_30A_X2 (classic ESP32, 2 relays)"
+        help
+            ESP32_Relay_30A_X2: two relays on GPIO12 and GPIO13, RS485
+            transceiver with a DE pin on GPIO25, UART2 on TX=32/RX=33.
+
+    config BOARD_RELAY_6CH
+        bool "Waveshare ESP32-S3-Relay-6CH (ESP32-S3, 6 relays)"
+        help
+            Waveshare ESP32-S3-Relay-6CH: six relays on GPIO1, 2, 41, 42, 45
+            and 46, auto-direction RS485 transceiver (no DE pin), UART2 on
+            TX=17/RX=18.
+endchoice
+
+endmenu

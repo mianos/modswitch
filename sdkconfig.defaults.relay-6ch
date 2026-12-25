@@ -1,0 +1,13 @@
+# Board: Waveshare ESP32-S3-Relay-6CH — ESP32-S3, 16MB quad flash, no PSRAM.
+# Use with sdkconfig.defaults:
+#   SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.relay-6ch"
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+
+# Console over the native USB-Serial-JTAG port (the board's USB-C connector).
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# This board's dual-OTA table (4MB app slots).
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.relay-6ch.csv"
+CONFIG_PARTITION_TABLE_OFFSET=0x8000

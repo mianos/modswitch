@@ -1,0 +1,9 @@
+# Board: LC Technology ESP32_Relay_30A_X2 — classic ESP32 (ESP32-WROOM-32),
+# 4MB flash, no PSRAM.
+# Use with sdkconfig.defaults:
+#   SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.relay-x2"
+CONFIG_IDF_TARGET="esp32"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# This board's dual-OTA table (1.875MB app slots).
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.relay-x2.csv"

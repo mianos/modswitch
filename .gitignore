@@ -1,6 +1,15 @@
 build/
+build-*/
 sdkconfig
 sdkconfig.old
+sdkconfig.relay-*
 managed_components/
 dependencies.lock
 .defaults.sha
+.defaults-*.sha
+bootloader/
+build_new/
+flash_args
+*.bin
+ota_data_initial.bin
+partition_table/

@@ -1,18 +1,26 @@
 # modswitch
 
-A generic **Modbus RTU switch node** on a classic ESP32. It listens on RS485
-as a Modbus slave and drives two relay channels from two coils. (Formerly
-`mosnode`.)
+A generic **Modbus RTU switch node**. It listens on RS485 as a Modbus slave and
+drives relay channels from coils. (Formerly `mosnode`.)
 
 Built as the front-of-bike half of [mqttcan](../mqttcan): that board watches a
 BMW R1200GS's CAN bus, counts a triple click of the high beam, and writes the
 coils here; this one switches the auxiliary driving lights. Nothing about it is
-specific to that — it is coils to outputs, and the pin map is one header away in
-`main/Config.h`.
+specific to that — it is coils to outputs.
 
-Target hardware: **ESP32_Relay_30A_X2** — ESP32-WROOM-32, 7–28 V input, two
-SONGLE SLA-05VDC-SL-C relays (20 A as SPDT, 5 V coil), BOOT and RST buttons.
-ESP-IDF v6.0.1.
+Two boards are supported from the same source tree:
+
+| Board id | Hardware | Target | Relays | Flash |
+|---|---|---|---|---|
+| `relay-x2` | LC Technology **ESP32_Relay_30A_X2** — ESP32-WROOM-32, 7–28 V input, two SONGLE SLA-05VDC-SL-C relays (20 A as SPDT, 5 V coil) | ESP32 | 2 (coils 0–1) | 4 MB, dual-OTA |
+| `relay-6ch` | Waveshare **ESP32-S3-Relay-6CH** — ESP32-S3-WROOM-1-N16, six optocoupled relays | ESP32-S3 | 6 (coils 0–5) | 16 MB, dual-OTA |
+
+Everything except the pin map, flash size and partition table is shared. The
+board is selected by **one Kconfig variable** (`MODSWITCH_BOARD`, menu
+`modswitch board` in `main/Kconfig.projbuild`); `main/Config.h` branches on
+`CONFIG_BOARD_RELAY_X2` / `CONFIG_BOARD_RELAY_6CH`. Each board has its own
+`sdkconfig.defaults.<board>` (which sets the target, flash size and partition
+file) and `partitions.<board>.csv`.
 
 ## The protocol
 
@@ -27,17 +35,17 @@ recovery path to get wrong.
 | Unit id | `1` |
 | Serial | 19200 8N1 |
 | Function codes | `0x0F` write multiple coils from coil 0; `0x10` write holding registers 0–1 for the clock; `0x01` read coils works but the master never uses it |
-| Coils | `0`–`1` → relays 1–2. Coil set ⇒ relay closed |
+| Coils | `relay-x2`: `0`–`1` → relays 1–2. `relay-6ch`: `0`–`5` → relays 1–6. Coil set ⇒ relay closed |
 | Holding regs | `0`–`1` → 32-bit Unix epoch, high word first |
 
 ## The clock
 
-This node has no RTC and no network, so without the master it has no idea what
-time it is. Modbus has **no function code for time** — the spec has no notion of
-it — so the master writes a 32-bit Unix epoch into holding registers 0–1 with
-FC 0x10, roughly once a minute. The address is a shared constant on both sides
-(`cfg::kTimeReg` here, `modbusbus::kTimeReg` in mqttcan); a mismatch would be a
-silent no-op.
+This node has no RTC and no reliable time source, so without the master it has
+no idea what time it is. Modbus has **no function code for time** — the spec has
+no notion of it — so the master writes a 32-bit Unix epoch into holding
+registers 0–1 with FC 0x10, roughly once a minute. The address is a shared
+constant on both sides (`cfg::kTimeReg` here, `modbusbus::kTimeReg` in mqttcan);
+a mismatch would be a silent no-op.
 
 The point is not tidy log lines. It is that **`failsafe_trips` becomes "the link
 dropped at 14:49:30"** instead of a bare number you cannot place in a ride.
@@ -84,19 +92,8 @@ call is a pulse, not a latch. For a long bench test, repeat the call or raise
 
 ## Verified end to end
 
-Against the real mqttcan master over RS485, 2026-09-22:
-
-| | |
-|---|---|
-| Link | `modbus_link: up`, `modbus_ok: 60`, `modbus_err: 0` |
-| Write counts | 60 at the master, 60 at the node — nothing dropped |
-| Echo | none. `modbus_err` stayed 0, so the auto-direction transceiver is not feeding its own transmissions back |
-| Gesture | a triple click injected on the CAN bus lit both lamps; a single click turned them off |
-| Failsafe | master stopped with the lamps on → still on at t+3s and t+6s, **off at t+9s** against an 8000ms timeout |
-| Recovery | master restarted → lamps restored on the next heartbeat, no resync, `tripped` back to false |
-
-On the relay board (ESP32_Relay_30A_X2, transceiver on the board's 3.3 V
-rail), 2026-09-23:
+Against the real mqttcan master over RS485 on the **ESP32_Relay_30A_X2**
+(`relay-x2`), 2026-09-22/23:
 
 | | |
 |---|---|
@@ -110,7 +107,14 @@ That last row is the "state, not events" design paying for itself: the node
 converged on the correct state with no handshake and no recovery path, because
 there is nothing to recover.
 
+On the **Waveshare ESP32-S3-Relay-6CH** (`relay-6ch`) only the bring-up has
+been run so far: the image boots over USB-Serial-JTAG, joins Wi-Fi, reports 6
+channels, and each of coils 0–5 drives the matching bit in the coil image over
+`POST /output`. A Modbus end-to-end run with a master is still owed.
+
 ## Pins
+
+### `relay-x2` — ESP32_Relay_30A_X2 (classic ESP32)
 
 | Function | GPIO |
 |---|---|
@@ -131,11 +135,36 @@ high it asks for 1.8 V, which stops a 3.3 V-flash module booting. It is safe
 here because its reset default is an internal pull-down, which also keeps relay
 1 open through boot. Never fit a pull-up to it.
 
+The RS485 pins are assigned explicitly rather than left on UART2's GPIO16/17
+defaults. This board has a DE pin, so the UART runs in `UART_MODE_RS485_HALF_DUPLEX`.
+
+### `relay-6ch` — Waveshare ESP32-S3-Relay-6CH
+
+| Function | GPIO |
+|---|---|
+| Relays 1–6 | 1, 2, 41, 42, 45, 46 |
+| RS485 TX → transceiver DI | 17 |
+| RS485 RX → transceiver RO | 18 |
+| RS485 DE | none — auto-direction transceiver |
+| Console | USB-Serial-JTAG (the USB-C port) |
+
+Pin map from [Waveshare's wiki](https://www.waveshare.com/wiki/ESP32-S3-Relay-6CH).
+There is **no DE pin**: the on-board transceiver has automatic direction
+control, so `kPinDe` is `UART_PIN_NO_CHANGE` and the UART runs in plain
+`UART_MODE_UART`. 120R termination is selectable on the board (H3).
+
+**GPIO45/46 are strapping pins** (45 selects the VDD_SPI voltage, 46 controls
+ROM printing). Both are relay outputs here, so both reset low and must never be
+fitted with a pull-up; their reset pull-downs keep the relays open through
+boot. Other board pins: 0 BOOT, 3 strapping, 19/20 native USB, 21 buzzer,
+38 RGB LED.
+
+Relays are driven active-high (`kActiveLow = false`), matching Waveshare's own
+ESPHome config. Set `MODSWITCH_WALK_ON_BOOT` to 1 in `main/Config.h` to cycle
+each channel at boot if a relay ever appears on the wrong coil.
+
 Reading Tasmota templates: on ESP32 the GPIO array is **not** indexed by GPIO
 number. Its slots run `0,1,2,3,4,5,9,10,12,13,…,27,6,7,8,11,32…39`.
-
-The RS485 pins are assigned explicitly rather than left on UART2's GPIO16/17
-defaults.
 
 ESP32 pins float from power-on until firmware runs. The firmware parks each
 output at its inactive level before enabling the pad, with a matching internal
@@ -159,8 +188,11 @@ across it.
 
 ## HTTP
 
-Wi-Fi is ESP-Touch v2 on first boot (`WiFiManager: Not provisioned`), then
-reconnects.
+Wi-Fi uses the shared `WiFiManager`: on a blank-NVS node it opens a captive
+portal access point (`modswitch-setup`), then reconnects to the saved network.
+The board's DHCP hostname comes from the settings' `sensor_name` (default
+`mod6`) and is applied at boot, so a `/config` change to `sensor_name` needs a
+reboot. There is no mDNS.
 
 | | |
 |---|---|
@@ -180,10 +212,10 @@ over Wi-Fi it needs to refuse by itself. Add `"force":true` to override, and the
 node is considered idle once nothing has written a coil for `failsafe_ms`.
 
 ```sh
-curl -s http://modswitch.local/status | jq
-curl -X POST -d '{"channel":0,"set":"on"}' http://modswitch.local/output
-curl -X POST --data-binary @build/modswitch.bin http://modswitch.local/firmware
-curl -X POST -d '{"failsafe_ms":8000}' http://modswitch.local/config
+curl -s http://mod6.mianos.com/status | jq
+curl -X POST -d '{"channel":0,"set":"on"}' http://mod6.mianos.com/output
+curl -X POST --data-binary @build-relay-6ch/modswitch.bin http://mod6.mianos.com/firmware
+curl -X POST -d '{"failsafe_ms":8000}' http://mod6.mianos.com/config
 ```
 
 `POST /reset` clears Wi-Fi credentials and reboots into provisioning. It is not
@@ -200,16 +232,39 @@ it.
 
 ## Build and flash
 
+Each board builds into its own directory from the same tree; nothing is
+board-specific at build time except the board id you name.
+
+With `esp.sh` (development builds run on `esp-builder`):
+
 ```sh
-idf.py set-target esp32
-idf.py build
-idf.py -p /dev/cu.usbserial-XXXX -b 230400 flash
+./esp.sh modswitch relay-6ch      # ESP32-S3 board
+./esp.sh modswitch relay-x2       # classic ESP32 board
 ```
 
-**Flash over the wire once, then use OTA.** The partition table is 4 MB
-dual-OTA (two 1.875 MB slots against a ~1 MB image). For the wired flash, if the
-USB-serial adapter has no auto-reset, hold **BOOT**, tap **RST**, then release
-BOOT to enter download mode.
+That produces `build-relay-6ch/modswitch.bin` and `sdkconfig.relay-6ch` (or
+`build-relay-x2/` and `sdkconfig.relay-x2`). `sdkconfig.defaults` holds the
+common settings; `sdkconfig.defaults.<board>` adds the target, flash size,
+console and partition table for that board. The `MODSWITCH_BOARD` Kconfig
+choice defaults to the board matching the IDF target, so naming the board's
+defaults file is enough.
+
+By hand with plain `idf.py`:
+
+```sh
+export SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.relay-6ch"
+idf.py -B build-relay-6ch -D SDKCONFIG=$PWD/sdkconfig.relay-6ch build
+```
+
+**Flash over the wire once, then use OTA.** The partition tables are dual-OTA:
+
+- `relay-x2`: 4 MB — two 1.875 MB slots against a ~1 MB image.
+- `relay-6ch`: 16 MB — two 4 MB slots against a ~1 MB image.
+
+For the wired flash, if the USB-serial adapter has no auto-reset, hold
+**BOOT**, tap **RST**, then release BOOT to enter download mode. On the
+ESP32-S3 board the USB-C port is native USB-Serial-JTAG, so no adapter is
+needed and esptool resets it automatically.
 
 OTA rollback is armed (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`). A new image
 marks itself valid once it has an IP. Connectivity is the right health check

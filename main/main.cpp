@@ -4,11 +4,29 @@
 // and writes the coils here. The master writes every coil about once a second,
 // so there is no resync logic: a reboot is correct within one heartbeat.
 //
-// No MQTT: it is out of broker range for almost every minute it is powered.
-// What it has to say is GET /status, and the master can read it over Modbus.
+// It deliberately has NO MQTT. It is mounted on the bike and is out of
+// broker range for almost every minute it is powered, so a client there would
+// be a blocking network dependency next to the actuator in exchange for
+// telemetry that almost never arrives. Everything it has to say fits in GET
+// /status, and if that state is ever wanted on a broker the master is the
+// place to do it: it already has a client, already talks to this node every
+// second, and can read it back over Modbus without this end growing a second
+// network stack. Its entire job is to make its pins follow its coils.
 //
-// Wiring: DI <- GPIO32, RO -> GPIO33, DE+/RE <- GPIO25; A/B to the master's
-// pair with 120R at both ends. Output pins are in Config.h.
+// Wiring is per board, in Config.h:
+//   LC Technology ESP32_Relay_30A_X2 (classic ESP32, 2 relays):
+//     RS485 DI <- GPIO32, RO -> GPIO33, DE+/RE <- GPIO25; A/B to the master's
+//     pair with 120R at both ends. Relays in Config.h (GPIO12, 13).
+//   Waveshare ESP32-S3-Relay-6CH (ESP32-S3, 6 relays):
+//     RS485 on the board's isolated transceiver: TXD -> GPIO17, RXD -> GPIO18.
+//     Its direction is automatic (no DE GPIO), so the UART runs plain mode.
+//     A/B to the master's pair; 120R termination at both ends of the run.
+//     Relays CH1..CH6 in Config.h (GPIO1, 2, 41, 42, 45, 46), active high.
+//
+// The protocol is state, not events: the master writes every coil's desired
+// value roughly once a second whether or not anything changed. So this node
+// needs no resync logic — it browns out, reboots, and is correct again within
+// one heartbeat.
 
 // Standard library before the IDF headers: under picolibc, hal/assert.h
 // redefines __noreturn as [[noreturn]] and the C library then uses it as a
@@ -50,6 +68,10 @@
 namespace {
 
 constexpr const char* TAG = "modswitch";
+
+// Setup access point opened by WiFiManager when the node has no credentials
+// (or after a long run of failed joins). Its portal owns port 80 while up.
+constexpr char kPortalSsid[] = "modswitch-setup";
 
 void* g_slave = nullptr;
 
@@ -298,27 +320,43 @@ esp_err_t modbusStart() {
         return err;
     }
 
-    // Pins and half-duplex mode go on after the controller has created the
-    // UART driver and before the stack starts — the ordering the component's
-    // own examples use.
+    // Pins and mode go on after the controller has created the UART driver
+    // and before the stack starts — the ordering the component's own examples
+    // use.
     //
-    // DE is driven as the UART's RTS rather than by hand: the peripheral
-    // releases it only once the last stop bit has physically left the shift
-    // register. Toggling DE in software races the FIFO and clips the tail of a
-    // reply, which shows up as the master reporting intermittent CRC errors
-    // under load rather than as an obvious fault.
+    // If the board has a DE pin, drive it as the UART's RTS in half-duplex
+    // mode rather than by hand: the peripheral releases it only once the last
+    // stop bit has physically left the shift register. Toggling DE in software
+    // races the FIFO and clips the tail of a reply, which shows up as the
+    // master reporting intermittent CRC errors under load rather than as an
+    // obvious fault.
+    //
+    // If it has none (Waveshare ESP32-S3-Relay-6CH: transceiver with automatic
+    // direction control, kPinDe == UART_PIN_NO_CHANGE), plain UART mode is
+    // right: RS485_HALF_DUPLEX exists to toggle RTS, and here it would toggle
+    // a pin that goes nowhere.
+    const bool hasDe = (cfg::kPinDe != UART_PIN_NO_CHANGE);
     err = uart_set_pin(cfg::kUartPort, cfg::kPinTxd, cfg::kPinRxd, cfg::kPinDe,
                        UART_PIN_NO_CHANGE);
-    if (err == ESP_OK) err = uart_set_mode(cfg::kUartPort, UART_MODE_RS485_HALF_DUPLEX);
+    if (err == ESP_OK) {
+        err = uart_set_mode(cfg::kUartPort,
+                            hasDe ? UART_MODE_RS485_HALF_DUPLEX : UART_MODE_UART);
+    }
     if (err == ESP_OK) err = mbc_slave_start(g_slave);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "RS485 bring-up failed: %s", esp_err_to_name(err));
         return err;
     }
 
-    ESP_LOGI(TAG, "modbus slave %d up: %d baud, TX=%d RX=%d DE=%d (half duplex), coils %d..%d",
-             cfg::kSlaveAddr, cfg::kBaud, cfg::kPinTxd, cfg::kPinRxd, cfg::kPinDe,
-             cfg::kCoilStart, cfg::kCoilStart + cfg::kChannelCount - 1);
+    if (hasDe) {
+        ESP_LOGI(TAG, "modbus slave %d up: %d baud, TX=%d RX=%d DE=%d (half duplex), coils %d..%d",
+                 cfg::kSlaveAddr, cfg::kBaud, cfg::kPinTxd, cfg::kPinRxd, cfg::kPinDe,
+                 cfg::kCoilStart, cfg::kCoilStart + cfg::kChannelCount - 1);
+    } else {
+        ESP_LOGI(TAG, "modbus slave %d up: %d baud, TX=%d RX=%d no DE pin (auto-direction), coils %d..%d",
+                 cfg::kSlaveAddr, cfg::kBaud, cfg::kPinTxd, cfg::kPinRxd,
+                 cfg::kCoilStart, cfg::kCoilStart + cfg::kChannelCount - 1);
+    }
     return ESP_OK;
 }
 
@@ -518,7 +556,7 @@ extern "C" void app_main(void) {
 
     // Portal as well as ESP-Touch: this board lives behind the fairing.
     static WiFiManager wifi(nvs, onGotIp, nullptr, /*clear=*/false,
-                            /*ap_portal=*/true, "modswitch");
+                            /*ap_portal=*/true, kPortalSsid);
     std::string host = settings.sensorName;
     wifi.configSetHostName(host);
 

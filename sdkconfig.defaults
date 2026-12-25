@@ -1,12 +1,14 @@
-# Target — classic ESP32 (ESP32-WROOM-32) on an ESP32_Relay_30A_X2 board,
-# 4MB flash, no PSRAM.
-CONFIG_IDF_TARGET="esp32"
-CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+# Settings common to every modswitch board.
+#
+# This file carries no target: the board is picked at build time with
+# SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.<board>", and the
+# per-board file names the chip, its flash size and its partition table.
+# main/Kconfig.projbuild then selects the matching BOARD_* symbol from the
+# target, which is what Config.h and main.cpp read.
 
 # Dual-OTA, so the board is flashed over serial once and updated over Wi-Fi
 # thereafter.
 CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 
 # Roll back automatically if a new image cannot confirm itself. main.cpp marks
 # the image valid once it has an IP; without that it reverts to the previous
@@ -16,10 +18,10 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # 80MHz, down from the 160MHz default. The workload is a few GPIOs, a
 # 19200-baud Modbus slave and a 100ms timer, none of which needs more.
 #
-# Safe for the UART specifically: on the ESP32 the APB bus stays at 80MHz for
-# any PLL-derived CPU frequency (80/160/240), so the Modbus baud divider is
-# unchanged. Only dropping to the XTAL frequencies would move APB, and that is
-# what would break RTU's inter-character timing.
+# Safe for the UART specifically: on both the ESP32 and the ESP32-S3 the APB
+# bus stays at 80MHz for any PLL-derived CPU frequency (80/160/240), so the
+# Modbus baud divider is unchanged. Only dropping to the XTAL frequencies
+# would move APB, and that is what would break RTU's inter-character timing.
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_80=y
 
 # Modbus RTU only; ASCII and TCP are dead weight here.
